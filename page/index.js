@@ -48,7 +48,8 @@ const IMAGE_REAL_WIDTH_OFFSET = 22
 
 // What to tell the user for each phone problem (see the shared contract).
 const PROBLEM_MESSAGES = {
-  [PHONE_PROBLEM_UNREACHABLE]: 'Open Akas Bashi on phone',
+  // The phone app runs its server only while Google Camera is open.
+  [PHONE_PROBLEM_UNREACHABLE]: 'Open the camera on phone',
   camera_not_open: 'Open the camera on phone',
   phone_locked: 'Unlock your phone',
   service_off: 'Turn on Akas Bashi access',

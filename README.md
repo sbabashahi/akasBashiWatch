@@ -107,7 +107,8 @@ ID in `appId` in `app.json`.
 ## Use it
 
 1. On the phone, open Google Camera in Photo mode. The phone app starts its
-   server by itself when the camera opens.
+   server by itself when the camera opens, and stops it 5 seconds after you
+   leave the camera.
 2. Open Akas Bashi on the watch. The preview appears within a few seconds.
 3. Press the round white button to take a photo. The watch vibrates and
    shows "Photo taken".
@@ -118,8 +119,7 @@ When the preview stops, the status line says what to do on the phone:
 
 | Message | What to do |
 | --- | --- |
-| Open Akas Bashi on phone | Open Google Camera, or start the server in the phone app |
-| Open the camera on phone | Bring Google Camera to the front |
+| Open the camera on phone | Open Google Camera, or bring it back to the front |
 | Unlock your phone | Unlock the phone |
 | Turn on Akas Bashi access | Turn on Akas Bashi camera access in Accessibility settings |
 
