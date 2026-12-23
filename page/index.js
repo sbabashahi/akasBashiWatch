@@ -1,20 +1,36 @@
 import { getDeviceInfo } from '@zos/device'
-import { rmSync } from '@zos/fs'
+import { closeSync, O_RDONLY, openSync, readSync, rmSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime } from '@zos/display'
+import { Vibrator } from '@zos/sensor'
 import ui from '@zos/ui'
 import { BasePage } from '@zeppos/zml/base-page'
-import { FRAME_FILE_SOURCE, METHOD_START_STREAM, METHOD_STOP_STREAM, STREAM_LEASE_MS } from '../shared/protocol'
+import {
+  FRAME_FILE_SOURCE,
+  METHOD_CAPTURE,
+  METHOD_START_STREAM,
+  METHOD_STOP_STREAM,
+  PHONE_PROBLEM_UNREACHABLE,
+  STREAM_LEASE_MS,
+} from '../shared/protocol'
 import { whenTransferFinished } from '../shared/transfer'
 
-// Contract: 96 x 128 frames, scaled up 3x to 288 x 384 (auto_scale).
-const PREVIEW_WIDTH_PX = 288
-const PREVIEW_HEIGHT_PX = 384
+// Contract: 96 x 128 frames (128 x 96 when the phone is sideways), scaled up 3x.
+const PREVIEW_SCALE = 3
+const PORTRAIT_FRAME = { width: 96, height: 128 }
 const STREAM_REQUEST_TIMEOUT_MS = 5000
+const CAPTURE_REQUEST_TIMEOUT_MS = 10000
 // Renew the stream well before its lease runs out, so one lost message does not stop it.
 const STREAM_RENEW_INTERVAL_MS = STREAM_LEASE_MS / 3
+// Show what is wrong on the phone once no frame has arrived for this long.
+const FRAME_LATE_MS = 3000
 const KEEP_SCREEN_ON_MS = 600000
 const STATUS_TEXT_HEIGHT_PX = 40
 const STATUS_TEXT_SIZE_PX = 22
+const SHUTTER_SIZE_PX = 80
+const SHUTTER_GAP_PX = 6
+const SHUTTER_COLOR = 0xffffff
+const SHUTTER_PRESSED_COLOR = 0xaaaaaa
+const SHUTTER_BUSY_COLOR = 0x555555
 const MEASUREMENT_FRAME_COUNT = 100
 // A measurement with no new frame for this long ends with what it has.
 const MEASUREMENT_STALL_MS = 10000
@@ -23,6 +39,41 @@ const RESULTS_MARGIN_PX = 70
 const MILLISECONDS_PER_SECOND = 1000
 // Step names in each frame's params, plus the gap between arrivals seen by the watch.
 const TIMED_STEPS = ['downloadMs', 'transferMs', 'gapMs']
+
+// Watch image header (see the phone's WatchImageEncoder): height at byte 14
+// (u16), real width in the image ID field at byte 22 (u32), little-endian.
+const IMAGE_HEADER_SIZE = 26
+const IMAGE_HEIGHT_OFFSET = 14
+const IMAGE_REAL_WIDTH_OFFSET = 22
+
+// What to tell the user for each phone problem (see the shared contract).
+const PROBLEM_MESSAGES = {
+  [PHONE_PROBLEM_UNREACHABLE]: 'Open Akas Bashi on phone',
+  camera_not_open: 'Open the camera on phone',
+  phone_locked: 'Unlock your phone',
+  service_off: 'Turn on Akas Bashi access',
+}
+
+function problemMessage(problem) {
+  return PROBLEM_MESSAGES[problem] || 'Phone problem: ' + problem
+}
+
+/** A request id that is unique enough for one watch: time plus a random part. */
+function newRequestId() {
+  return Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36)
+}
+
+/** Width and height of a received frame, read from its header; null if unreadable. */
+function readFrameSize(path) {
+  const fd = openSync({ path, flag: O_RDONLY })
+  const header = new ArrayBuffer(IMAGE_HEADER_SIZE)
+  readSync({ fd, buffer: header })
+  closeSync({ fd })
+  const view = new DataView(header)
+  const width = view.getUint32(IMAGE_REAL_WIDTH_OFFSET, true)
+  const height = view.getUint16(IMAGE_HEIGHT_OFFSET, true)
+  return width > 0 && height > 0 ? { width, height } : null
+}
 
 /** Median and worst value of a list of numbers, or null for an empty list. */
 function medianAndWorst(values) {
@@ -58,36 +109,71 @@ function formatSummary(summary, frameCount, failureCount) {
   return lines.join('\n')
 }
 
+/**
+ * Where the preview, status line and shutter go. Portrait: shutter at the
+ * right edge. Landscape: shutter under the status line, centred, where the
+ * round screen is still wide enough.
+ */
+function layoutFor(isLandscape, screenWidth, screenHeight) {
+  const frame = isLandscape ? { width: PORTRAIT_FRAME.height, height: PORTRAIT_FRAME.width } : PORTRAIT_FRAME
+  const previewWidth = frame.width * PREVIEW_SCALE
+  const previewHeight = frame.height * PREVIEW_SCALE
+  const previewX = Math.round((screenWidth - previewWidth) / 2)
+  const bottomRowHeight = isLandscape ? STATUS_TEXT_HEIGHT_PX + SHUTTER_GAP_PX + SHUTTER_SIZE_PX : STATUS_TEXT_HEIGHT_PX
+  const previewY = Math.round((screenHeight - previewHeight - bottomRowHeight) / 2)
+  const statusY = previewY + previewHeight
+  const shutter = isLandscape
+    ? { x: Math.round((screenWidth - SHUTTER_SIZE_PX) / 2), y: statusY + STATUS_TEXT_HEIGHT_PX + SHUTTER_GAP_PX }
+    : { x: previewX + previewWidth + SHUTTER_GAP_PX, y: Math.round((screenHeight - SHUTTER_SIZE_PX) / 2) }
+  return {
+    preview: { x: previewX, y: previewY, w: previewWidth, h: previewHeight, auto_scale: true },
+    status: { x: 0, y: statusY, w: screenWidth, h: STATUS_TEXT_HEIGHT_PX },
+    shutter: { ...shutter, w: SHUTTER_SIZE_PX, h: SHUTTER_SIZE_PX, radius: SHUTTER_SIZE_PX / 2 },
+  }
+}
+
 Page(
   BasePage({
     onInit() {
       setPageBrightTime({ brightTime: KEEP_SCREEN_ON_MS })
       this.isPageActive = true
+      this.isLandscape = false
       this.shownFramePath = null
       this.pendingReceivedFiles = new Map()
       this.renewTimer = null
       this.lastFrameArrivedAt = null
+      this.phoneProblem = null
+      this.isCapturing = false
       this.measurement = null
+      this.vibrator = new Vibrator()
     },
 
     build() {
       const { width, height } = getDeviceInfo()
-      const previewX = Math.round((width - PREVIEW_WIDTH_PX) / 2)
-      const previewY = Math.round((height - PREVIEW_HEIGHT_PX) / 2) - STATUS_TEXT_HEIGHT_PX / 2
+      this.screenSize = { width, height }
+      const layout = layoutFor(this.isLandscape, width, height)
 
-      this.previewStyle = { x: previewX, y: previewY, w: PREVIEW_WIDTH_PX, h: PREVIEW_HEIGHT_PX, auto_scale: true }
-      this.previewImage = ui.createWidget(ui.widget.IMG, this.previewStyle)
+      // Tap the preview to measure the next MEASUREMENT_FRAME_COUNT frames.
+      const tapArea = ui.createWidget(ui.widget.FILL_RECT, { x: 0, y: 0, w: width, h: height, color: 0x000000, alpha: 0 })
+      tapArea.addEventListener(ui.event.CLICK_UP, () => this.startMeasurement())
+
+      this.previewImage = ui.createWidget(ui.widget.IMG, layout.preview)
 
       this.statusText = ui.createWidget(ui.widget.TEXT, {
-        x: 0,
-        y: previewY + PREVIEW_HEIGHT_PX,
-        w: width,
-        h: STATUS_TEXT_HEIGHT_PX,
+        ...layout.status,
         color: 0xffffff,
         text_size: STATUS_TEXT_SIZE_PX,
         align_h: ui.align.CENTER_H,
         align_v: ui.align.CENTER_V,
         text: 'Starting stream…',
+      })
+
+      this.shutterButton = ui.createWidget(ui.widget.BUTTON, {
+        ...layout.shutter,
+        normal_color: SHUTTER_COLOR,
+        press_color: SHUTTER_PRESSED_COLOR,
+        text: '',
+        click_func: () => this.takePhoto(),
       })
 
       this.resultsText = ui.createWidget(ui.widget.TEXT, {
@@ -104,22 +190,47 @@ Page(
       })
       this.resultsText.setProperty(ui.prop.VISIBLE, false)
 
-      // Tap anywhere to measure the next MEASUREMENT_FRAME_COUNT frames.
-      const tapArea = ui.createWidget(ui.widget.FILL_RECT, { x: 0, y: 0, w: width, h: height, color: 0x000000, alpha: 0 })
-      tapArea.addEventListener(ui.event.CLICK_UP, () => this.startMeasurement())
-
       this.keepStreamAlive()
+    },
+
+    /** Moves the preview, status line and shutter for a portrait or landscape frame. */
+    applyLayout(isLandscape) {
+      if (isLandscape === this.isLandscape) return
+      this.isLandscape = isLandscape
+      // The preview moves with the next frame (see showFrame).
+      this.statusText.setProperty(ui.prop.MORE, this.currentLayout().status)
+      this.setShutterColor(this.isCapturing ? SHUTTER_BUSY_COLOR : SHUTTER_COLOR)
+    },
+
+    currentLayout() {
+      return layoutFor(this.isLandscape, this.screenSize.width, this.screenSize.height)
+    },
+
+    /** Sets the shutter's colour; its position is sent too, so it stays in place. */
+    setShutterColor(color) {
+      this.shutterButton.setProperty(ui.prop.MORE, { ...this.currentLayout().shutter, normal_color: color })
     },
 
     /** Starts the stream now and renews its lease until the page closes. */
     keepStreamAlive() {
       if (!this.isPageActive) return
-      this.request({ method: METHOD_START_STREAM }, { timeout: STREAM_REQUEST_TIMEOUT_MS }).catch((error) => {
-        this.error('Stream start/renew failed:', error?.message || String(error))
-        if (this.lastFrameArrivedAt === null) this.showStatus('FAIL: ' + (error?.message || String(error)))
-      })
+      this.request({ method: METHOD_START_STREAM }, { timeout: STREAM_REQUEST_TIMEOUT_MS })
+        .then((reply) => {
+          this.phoneProblem = reply?.problem || null
+          this.showProblemIfFramesStopped()
+        })
+        .catch((error) => {
+          this.error('Stream start/renew failed:', error?.message || String(error))
+          if (this.lastFrameArrivedAt === null) this.showStatus('FAIL: ' + (error?.message || String(error)))
+        })
       this.checkMeasurementStall()
       this.renewTimer = setTimeout(() => this.keepStreamAlive(), STREAM_RENEW_INTERVAL_MS)
+    },
+
+    showProblemIfFramesStopped() {
+      if (!this.phoneProblem || this.measurement || this.isCapturing) return
+      const isFrameLate = this.lastFrameArrivedAt === null || Date.now() - this.lastFrameArrivedAt > FRAME_LATE_MS
+      if (isFrameLate) this.showStatus(problemMessage(this.phoneProblem))
     },
 
     /** Shows the summary in place of the preview; an empty text shows the preview again. */
@@ -135,8 +246,40 @@ Page(
       if (this.isPageActive) this.statusText.setProperty(ui.prop.TEXT, text)
     },
 
+    /** Presses the phone's shutter once. Ignored while a photo is being taken. */
+    takePhoto() {
+      if (this.isCapturing) return
+      this.isCapturing = true
+      this.vibrator.start()
+      this.setShutterColor(SHUTTER_BUSY_COLOR)
+      this.showStatus('Taking photo…')
+      const requestId = newRequestId()
+      this.request({ method: METHOD_CAPTURE, params: { requestId } }, { timeout: CAPTURE_REQUEST_TIMEOUT_MS })
+        .then((reply) => {
+          if (reply?.state === 'done') this.showStatus('Photo taken')
+          else if (reply?.problem) this.showStatus(problemMessage(reply.problem))
+          else this.showStatus('Photo not taken')
+        })
+        .catch((error) => {
+          this.error('Capture failed:', error?.message || String(error))
+          this.showStatus('Photo not taken')
+        })
+        .then(() => {
+          this.isCapturing = false
+          if (this.isPageActive) this.setShutterColor(SHUTTER_COLOR)
+        })
+    },
+
     showFrame(path) {
-      this.previewImage.setProperty(ui.prop.MORE, { ...this.previewStyle, src: path })
+      let frameSize = null
+      try {
+        frameSize = readFrameSize(path)
+      } catch (error) {
+        this.error('Cannot read frame size, keeping the layout:', error?.message || String(error))
+      }
+      if (frameSize) this.applyLayout(frameSize.width > frameSize.height)
+
+      this.previewImage.setProperty(ui.prop.MORE, { ...this.currentLayout().preview, src: path })
       const previousPath = this.shownFramePath
       this.shownFramePath = path
       if (previousPath && previousPath !== path) rmSync({ path: previousPath })
@@ -203,7 +346,7 @@ Page(
         'previous transfer', timing.transferMs, 'gap', timing.gapMs,
       )
       if (this.measurement) this.recordFrameForMeasurement(timing, params.failedSinceLastFrame || 0)
-      else this.showStatus('Live #' + timing.frameId + '. Tap to measure')
+      else if (!this.isCapturing) this.showStatus('Live')
     },
 
     onReceivedFile(file) {

@@ -16,5 +16,19 @@ export const METHOD_STOP_STREAM = 'akasBashi.stopStream'
  */
 export const STREAM_LEASE_MS = 6000
 
+/**
+ * Message method the watch page sends to take a photo, with
+ * `params: { requestId }`. The reply is `{ state }` ('done' or 'failed') or
+ * `{ problem }` (see the phone problems below).
+ */
+export const METHOD_CAPTURE = 'akasBashi.capture'
+
+/**
+ * Why the phone sends no frames or cannot take a photo: the phone API's
+ * status states, plus 'unreachable' when the phone app does not answer.
+ * The Side Service reports one in its replies; null when all is well.
+ */
+export const PHONE_PROBLEM_UNREACHABLE = 'unreachable'
+
 /** Marks files sent by our Side Service, so the page ignores any others. */
 export const FRAME_FILE_SOURCE = 'akasBashi.frame'
