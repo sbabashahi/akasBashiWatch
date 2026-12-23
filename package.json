@@ -1,0 +1,12 @@
+{
+  "name": "akas-bashi-watch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zepp OS Mini Program for Akas Bashi (Amazfit Active Max)",
+  "devDependencies": {
+    "@zeppos/device-types": "^4.0.0"
+  },
+  "dependencies": {
+    "@zeppos/zml": "0.0.43"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 1087654,
+    "appName": "Akas Bashi",
+    "appType": "app",
+    "version": { "code": 1, "name": "0.1.0-loopback" },
+    "icon": "icon.png",
+    "vender": "saeed",
+    "description": "Phone camera viewfinder and shutter on the watch (personal, sideloaded)"
+  },
+  "permissions": ["data:os.device.info"],
+  "runtime": {
+    "apiVersion": { "compatible": "4.2", "target": "4.2", "minVersion": "4.2" }
+  },
+  "targets": {
+    "common": {
+      "module": {
+        "page": { "pages": ["page/index"] },
+        "app-side": { "path": "app-side/index" }
+      },
+      "platforms": [
+        { "name": "active-max", "deviceSource": 10813697, "st": "r", "dw": 480 },
+        { "name": "active-max", "deviceSource": 10813699, "st": "r", "dw": 480 }
+      ],
+      "designWidth": 480
+    }
+  },
+  "i18n": { "en-US": { "appName": "Akas Bashi" } },
+  "defaultLanguage": "en-US"
+}

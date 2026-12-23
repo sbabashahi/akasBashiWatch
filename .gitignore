@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.DS_Store
+
+# Secrets: holds the API token shared with the phone project
+shared/secrets.js
