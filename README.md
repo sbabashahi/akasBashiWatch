@@ -28,13 +28,14 @@ This Zepp OS Mini Program has two parts:
   While the watch page is open it downloads frames from the phone app and
   sends them to the watch, fetching the next frame while the current one is
   on its way. It stops by itself 6 seconds after the watch stops asking.
-- **Watch page** (`page/`), which shows the preview, scaled up 3×: 288 × 384
+- **Watch page** (`page/`), which shows the preview at 2×: 288 × 384
   when the phone is upright, 384 × 288 when it is sideways. The round white
   button takes a photo; the phone presses Google Camera's shutter.
 
 Frames arrive already in the watch's own image format, so nothing is
-converted on the way. The preview runs at about 2.7 frames per second,
-limited by the Bluetooth link.
+converted on the way. The 144 × 192 frames favour detail over smoothness:
+the preview runs at about 1.4 frames per second, limited by the Bluetooth
+link.
 
 ## Requirements
 

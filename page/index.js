@@ -14,9 +14,9 @@ import {
 } from '../shared/protocol'
 import { whenTransferFinished } from '../shared/transfer'
 
-// Contract: 96 x 128 frames (128 x 96 when the phone is sideways), scaled up 3x.
-const PREVIEW_SCALE = 3
-const PORTRAIT_FRAME = { width: 96, height: 128 }
+// Contract: 144 x 192 frames (192 x 144 when the phone is sideways), shown at 2x.
+const PREVIEW_SCALE = 2
+const PORTRAIT_FRAME = { width: 144, height: 192 }
 const STREAM_REQUEST_TIMEOUT_MS = 5000
 const CAPTURE_REQUEST_TIMEOUT_MS = 10000
 // Renew the stream well before its lease runs out, so one lost message does not stop it.
@@ -26,6 +26,11 @@ const FRAME_LATE_MS = 3000
 const KEEP_SCREEN_ON_MS = 600000
 const STATUS_TEXT_HEIGHT_PX = 40
 const STATUS_TEXT_SIZE_PX = 22
+// Dark strip behind status messages, which sit over the bottom of the preview.
+const STATUS_BACKGROUND_COLOR = 0x000000
+const STATUS_BACKGROUND_ALPHA = 170
+// Short notices such as "Photo taken" disappear after this long.
+const NOTICE_DURATION_MS = 2000
 const SHUTTER_SIZE_PX = 80
 const SHUTTER_GAP_PX = 6
 const SHUTTER_COLOR = 0xffffff
@@ -111,24 +116,25 @@ function formatSummary(summary, frameCount, failureCount) {
 }
 
 /**
- * Where the preview, status line and shutter go. Portrait: shutter at the
- * right edge. Landscape: shutter under the status line, centred, where the
- * round screen is still wide enough.
+ * Where the preview, status strip and shutter go. The preview is centred:
+ * on the 480 px round screen its corners then land on the screen's edge
+ * (288 x 384 has a half-diagonal of 240 px), so none of the image is cut
+ * off. Status messages sit over the bottom of the preview. Portrait: shutter
+ * at the right edge. Landscape: shutter under the preview, centred, where
+ * the round screen is still wide enough.
  */
 function layoutFor(isLandscape, screenWidth, screenHeight) {
   const frame = isLandscape ? { width: PORTRAIT_FRAME.height, height: PORTRAIT_FRAME.width } : PORTRAIT_FRAME
   const previewWidth = frame.width * PREVIEW_SCALE
   const previewHeight = frame.height * PREVIEW_SCALE
   const previewX = Math.round((screenWidth - previewWidth) / 2)
-  const bottomRowHeight = isLandscape ? STATUS_TEXT_HEIGHT_PX + SHUTTER_GAP_PX + SHUTTER_SIZE_PX : STATUS_TEXT_HEIGHT_PX
-  const previewY = Math.round((screenHeight - previewHeight - bottomRowHeight) / 2)
-  const statusY = previewY + previewHeight
+  const previewY = Math.round((screenHeight - previewHeight) / 2)
   const shutter = isLandscape
-    ? { x: Math.round((screenWidth - SHUTTER_SIZE_PX) / 2), y: statusY + STATUS_TEXT_HEIGHT_PX + SHUTTER_GAP_PX }
+    ? { x: Math.round((screenWidth - SHUTTER_SIZE_PX) / 2), y: previewY + previewHeight + SHUTTER_GAP_PX }
     : { x: previewX + previewWidth + SHUTTER_GAP_PX, y: Math.round((screenHeight - SHUTTER_SIZE_PX) / 2) }
   return {
     preview: { x: previewX, y: previewY, w: previewWidth, h: previewHeight, auto_scale: true },
-    status: { x: 0, y: statusY, w: screenWidth, h: STATUS_TEXT_HEIGHT_PX },
+    status: { x: previewX, y: previewY + previewHeight - STATUS_TEXT_HEIGHT_PX, w: previewWidth, h: STATUS_TEXT_HEIGHT_PX },
     shutter: { ...shutter, w: SHUTTER_SIZE_PX, h: SHUTTER_SIZE_PX, radius: SHUTTER_SIZE_PX / 2 },
   }
 }
@@ -145,6 +151,7 @@ Page(
       this.lastFrameArrivedAt = null
       this.phoneProblem = null
       this.isCapturing = false
+      this.noticeTimer = null
       this.measurement = null
       this.vibrator = new Vibrator()
     },
@@ -159,6 +166,12 @@ Page(
       tapArea.addEventListener(ui.event.CLICK_UP, () => this.startMeasurement())
 
       this.previewImage = ui.createWidget(ui.widget.IMG, layout.preview)
+
+      this.statusBackground = ui.createWidget(ui.widget.FILL_RECT, {
+        ...layout.status,
+        color: STATUS_BACKGROUND_COLOR,
+        alpha: STATUS_BACKGROUND_ALPHA,
+      })
 
       this.statusText = ui.createWidget(ui.widget.TEXT, {
         ...layout.status,
@@ -199,7 +212,9 @@ Page(
       if (isLandscape === this.isLandscape) return
       this.isLandscape = isLandscape
       // The preview moves with the next frame (see showFrame).
-      this.statusText.setProperty(ui.prop.MORE, this.currentLayout().status)
+      const { status } = this.currentLayout()
+      this.statusBackground.setProperty(ui.prop.MORE, status)
+      this.statusText.setProperty(ui.prop.MORE, status)
       this.setShutterColor(this.isCapturing ? SHUTTER_BUSY_COLOR : SHUTTER_COLOR)
     },
 
@@ -243,8 +258,24 @@ Page(
       this.previewImage.setProperty(ui.prop.VISIBLE, !hasResults)
     },
 
+    /** Shows a message over the bottom of the preview; an empty text hides the strip. */
     showStatus(text) {
-      if (this.isPageActive) this.statusText.setProperty(ui.prop.TEXT, text)
+      if (!this.isPageActive) return
+      if (this.noticeTimer) clearTimeout(this.noticeTimer)
+      this.noticeTimer = null
+      const isVisible = text !== ''
+      this.statusText.setProperty(ui.prop.TEXT, text)
+      this.statusText.setProperty(ui.prop.VISIBLE, isVisible)
+      this.statusBackground.setProperty(ui.prop.VISIBLE, isVisible)
+    },
+
+    /** Shows a message for NOTICE_DURATION_MS, then hides it. */
+    showNotice(text) {
+      this.showStatus(text)
+      this.noticeTimer = setTimeout(() => {
+        this.noticeTimer = null
+        this.showStatus('')
+      }, NOTICE_DURATION_MS)
     },
 
     /** Presses the phone's shutter once. Ignored while a photo is being taken. */
@@ -257,13 +288,13 @@ Page(
       const requestId = newRequestId()
       this.request({ method: METHOD_CAPTURE, params: { requestId } }, { timeout: CAPTURE_REQUEST_TIMEOUT_MS })
         .then((reply) => {
-          if (reply?.state === 'done') this.showStatus('Photo taken')
-          else if (reply?.problem) this.showStatus(problemMessage(reply.problem))
-          else this.showStatus('Photo not taken')
+          if (reply?.state === 'done') this.showNotice('Photo taken')
+          else if (reply?.problem) this.showNotice(problemMessage(reply.problem))
+          else this.showNotice('Photo not taken')
         })
         .catch((error) => {
           this.error('Capture failed:', error?.message || String(error))
-          this.showStatus('Photo not taken')
+          this.showNotice('Photo not taken')
         })
         .then(() => {
           this.isCapturing = false
@@ -325,7 +356,7 @@ Page(
       const summaryText = formatSummary(summary, frameTimings.length, failureCount)
       this.log('Measurement summary:\n' + summaryText)
       this.showResults(summaryText)
-      this.showStatus('Done. Tap to measure again')
+      this.showNotice('Done. Tap to measure again')
     },
 
     onFrameArrived(file) {
@@ -347,7 +378,9 @@ Page(
         'previous transfer', timing.transferMs, 'gap', timing.gapMs,
       )
       if (this.measurement) this.recordFrameForMeasurement(timing, params.failedSinceLastFrame || 0)
-      else if (!this.isCapturing) this.showStatus('Live')
+      // Frames are flowing again: clear a problem or start-up message, but
+      // leave a notice or the capture message until it is done.
+      else if (!this.isCapturing && !this.noticeTimer) this.showStatus('')
     },
 
     onReceivedFile(file) {
@@ -368,6 +401,7 @@ Page(
     onDestroy() {
       this.isPageActive = false
       if (this.renewTimer) clearTimeout(this.renewTimer)
+      if (this.noticeTimer) clearTimeout(this.noticeTimer)
       // Best effort: if this is lost, the stream lease runs out on its own.
       this.request({ method: METHOD_STOP_STREAM }, { timeout: STREAM_REQUEST_TIMEOUT_MS }).catch(() => {})
       for (const detach of this.pendingReceivedFiles.values()) detach()
