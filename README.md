@@ -30,7 +30,7 @@ This Zepp OS Mini Program has two parts:
   on its way. It stops by itself 6 seconds after the watch stops asking.
 - **Watch page** (`page/`), which shows the preview at 2×: 288 × 384
   when the phone is upright, 384 × 288 when it is sideways. The round white
-  button takes a photo; the phone presses Google Camera's shutter.
+  button takes a photo after a 3 second countdown; the phone presses Google Camera's shutter.
 
 Frames arrive already in the watch's own image format, so nothing is
 converted on the way. The 144 × 192 frames favour detail over smoothness:
@@ -112,7 +112,8 @@ ID in `appId` in `app.json`.
    leave the camera.
 2. Open Akas Bashi on the watch. The preview appears within a few seconds.
 3. Press the round white button to take a photo. The watch vibrates and
-   shows "Photo taken".
+   counts down 3, 2, 1; then the phone takes the photo and the watch shows
+   "Photo taken". Leaving the app during the countdown cancels the photo.
 4. Tap the preview to measure the next 100 frames: frames per second, and
    the median and worst download, transfer and frame-to-frame times.
 

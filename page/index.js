@@ -36,6 +36,10 @@ const SHUTTER_GAP_PX = 6
 const SHUTTER_COLOR = 0xffffff
 const SHUTTER_PRESSED_COLOR = 0xaaaaaa
 const SHUTTER_BUSY_COLOR = 0x555555
+// Counted down on the watch (3, 2, 1) before the phone takes the photo.
+const COUNTDOWN_SECONDS = 3
+const COUNTDOWN_SIZE_PX = 180
+const COUNTDOWN_TEXT_SIZE_PX = 130
 const MEASUREMENT_FRAME_COUNT = 100
 // A measurement with no new frame for this long ends with what it has.
 const MEASUREMENT_STALL_MS = 10000
@@ -152,6 +156,7 @@ Page(
       this.phoneProblem = null
       this.isCapturing = false
       this.noticeTimer = null
+      this.countdownTimer = null
       this.measurement = null
       this.vibrator = new Vibrator()
     },
@@ -187,7 +192,7 @@ Page(
         normal_color: SHUTTER_COLOR,
         press_color: SHUTTER_PRESSED_COLOR,
         text: '',
-        click_func: () => this.takePhoto(),
+        click_func: () => this.startCountdown(),
       })
 
       this.resultsText = ui.createWidget(ui.widget.TEXT, {
@@ -203,6 +208,29 @@ Page(
         text: '',
       })
       this.resultsText.setProperty(ui.prop.VISIBLE, false)
+
+      // The preview is centred in both orientations, so the countdown never moves.
+      const countdownArea = {
+        x: Math.round((width - COUNTDOWN_SIZE_PX) / 2),
+        y: Math.round((height - COUNTDOWN_SIZE_PX) / 2),
+        w: COUNTDOWN_SIZE_PX,
+        h: COUNTDOWN_SIZE_PX,
+      }
+      this.countdownBackground = ui.createWidget(ui.widget.FILL_RECT, {
+        ...countdownArea,
+        radius: COUNTDOWN_SIZE_PX / 2,
+        color: STATUS_BACKGROUND_COLOR,
+        alpha: STATUS_BACKGROUND_ALPHA,
+      })
+      this.countdownText = ui.createWidget(ui.widget.TEXT, {
+        ...countdownArea,
+        color: 0xffffff,
+        text_size: COUNTDOWN_TEXT_SIZE_PX,
+        align_h: ui.align.CENTER_H,
+        align_v: ui.align.CENTER_V,
+        text: '',
+      })
+      this.showCountdown('')
 
       this.keepStreamAlive()
     },
@@ -278,12 +306,36 @@ Page(
       }, NOTICE_DURATION_MS)
     },
 
-    /** Presses the phone's shutter once. Ignored while a photo is being taken. */
-    takePhoto() {
+    /** Shows a large number over the preview; an empty text hides it. */
+    showCountdown(text) {
+      const isVisible = text !== ''
+      this.countdownText.setProperty(ui.prop.TEXT, text)
+      this.countdownBackground.setProperty(ui.prop.VISIBLE, isVisible)
+      this.countdownText.setProperty(ui.prop.VISIBLE, isVisible)
+    },
+
+    /** Counts down, then takes a photo. Ignored until the previous photo is done. */
+    startCountdown() {
       if (this.isCapturing) return
       this.isCapturing = true
       this.vibrator.start()
       this.setShutterColor(SHUTTER_BUSY_COLOR)
+      this.countDownFrom(COUNTDOWN_SECONDS)
+    },
+
+    countDownFrom(secondsLeft) {
+      this.countdownTimer = null
+      if (secondsLeft === 0) {
+        this.showCountdown('')
+        this.takePhoto()
+        return
+      }
+      this.showCountdown(String(secondsLeft))
+      this.countdownTimer = setTimeout(() => this.countDownFrom(secondsLeft - 1), MILLISECONDS_PER_SECOND)
+    },
+
+    /** Presses the phone's shutter once, at the end of the countdown. */
+    takePhoto() {
       this.showStatus('Taking photo…')
       const requestId = newRequestId()
       this.request({ method: METHOD_CAPTURE, params: { requestId } }, { timeout: CAPTURE_REQUEST_TIMEOUT_MS })
@@ -402,6 +454,8 @@ Page(
       this.isPageActive = false
       if (this.renewTimer) clearTimeout(this.renewTimer)
       if (this.noticeTimer) clearTimeout(this.noticeTimer)
+      // Leaving the page during the countdown cancels the photo.
+      if (this.countdownTimer) clearTimeout(this.countdownTimer)
       // Best effort: if this is lost, the stream lease runs out on its own.
       this.request({ method: METHOD_STOP_STREAM }, { timeout: STREAM_REQUEST_TIMEOUT_MS }).catch(() => {})
       for (const detach of this.pendingReceivedFiles.values()) detach()
